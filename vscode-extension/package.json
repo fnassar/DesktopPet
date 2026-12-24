@@ -1,0 +1,25 @@
+{
+  "name": "desktoppet",
+  "displayName": "Desktop Pet",
+  "description": "Lets your desktop pet react to errors and failing tasks.",
+  "version": "0.0.1",
+  "publisher": "local",
+  "engines": { "vscode": "^1.70.0" },
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "commands": [
+      { "command": "desktopPet.test", "title": "Desktop Pet: Test (make it angry)" }
+    ],
+    "configuration": {
+      "title": "Desktop Pet",
+      "properties": {
+        "desktopPet.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Let the pet react to errors and tasks."
+        }
+      }
+    }
+  }
+}
