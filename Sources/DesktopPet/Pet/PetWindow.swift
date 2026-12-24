@@ -32,6 +32,7 @@ final class PetWindow: NSPanel {
     }
 
     override var canBecomeKey: Bool { false }   // never take keyboard
+    override func constrainFrameRect(_ r: NSRect, to screen: NSScreen?) -> NSRect { r }  // may stand high up (macOS would push it down)
 }
 
 // 🖱️ SwiftUI host that reports clicks + drags

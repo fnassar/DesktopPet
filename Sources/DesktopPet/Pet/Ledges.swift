@@ -7,6 +7,7 @@ enum Ledges {
         let id: Int                 // window number (to check it later)
         let minX, maxX: CGFloat     // left/right of the top edge
         let y: CGFloat              // top edge height (AppKit coords, 0 = bottom of main screen)
+        var isFloor: Bool { id < 0 }
     }
 
     // visible window tops, front-most first
@@ -36,8 +37,16 @@ enum Ledges {
         return out
     }
 
+    // 🟫 the bottom of a screen, treated like one long window edge (used when no window has room)
+    static func floor(_ s: NSScreen) -> Ledge {
+        let display = s.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? Int ?? 0
+        let f = s.visibleFrame
+        return Ledge(id: -1 - display, minX: f.minX, maxX: f.maxX, y: f.minY + 1)
+    }
+
     // where that window is right now (quick; nil = closed, minimized or on another desktop)
     static func find(_ id: Int) -> Ledge? {
+        if id < 0 { return NSScreen.screens.map(floor).first { $0.id == id } }
         guard let w = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(id)) as? [[String: Any]])?.first,
               w[kCGWindowIsOnscreen as String] as? Bool == true,
               let b = w[kCGWindowBounds as String],

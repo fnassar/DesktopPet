@@ -30,11 +30,11 @@ enum Config {
     static let bubblesFor: Double = 7
 
     // 🪟 living on top of your front window
-    static let sitOnWindows = true              // false = always stay in its own spot
-    static let windowSettle: Double = 0.8       // a window must be in front this long before it jumps there
+    static let sitOnWindows = true              // false = always stay where you drop it
+    static let windowSettle: Double = 1         // stays put this long after you switch windows, then jumps
+    static let jumpSpeed: Double = 320          // pts/sec jumping between windows (lower = floatier)
     static let strollEvery: ClosedRange<Double> = 8...22       // rest between walks up there
     static let strollFar: ClosedRange<CGFloat> = 60...220      // pts per walk
-    static let gravity: CGFloat = 1600          // pts/sec² when falling off
 
     // 🤝 two pets
     static let meetEvery: ClosedRange<Double> = 60...150   // gap between meet-ups

@@ -102,12 +102,11 @@ final class PetBrain: ObservableObject {
     // 🦘 travel while airborne
     private var leap = CGVector.zero
     // 🪟 standing on a window (or not)
-    private enum Stand { case floor, crouch(until: Double), leap(from: CGPoint, start: Double), onTop, fall(vy: CGFloat), landed(until: Double) }
-    private var stand: Stand = .floor
-    private var ledge: Ledges.Ledge?                // the window it's on (or jumping to)
+    private enum Stand { case onTop, crouch(until: Double), leap(from: CGPoint, start: Double) }
+    private var stand: Stand = .onTop
+    private var ledge: Ledges.Ledge?                // what it's on or jumping to: a window, or the screen's bottom
     private var seat: CGFloat = 0                   // its spot, measured from the window's left edge
-    private var seatWish: CGFloat?                  // x where you last dropped it on a window
-    private var wanted: Ledges.Ledge?               // best window to be on right now
+    private var wanted: Ledges.Ledge?               // best place to be right now
     private var wantedSince: Double = 0
     private var lastScan: Double = 0
     private var followUntil: Double = 0             // window is moving → check it every frame
@@ -163,6 +162,14 @@ final class PetBrain: ObservableObject {
     // ▶️ kick off the 60fps loop
     func start() {
         pos = home
+        if Config.sitOnWindows, let s = NSScreen.main {  // start at the bottom; hops up if there's a window
+            let l = Ledges.floor(s)
+            ledge = l
+            pos.y = standY(l)
+            seat = freeSeat(l) - l.minX
+            pos = seatSpot(l)
+            nextStroll = now + .random(in: 3...8)
+        }
         window?.setFrameOrigin(pos)
         last = now
         moodStart = last
@@ -192,16 +199,12 @@ final class PetBrain: ObservableObject {
     // 📍 dropped → this is the new rest spot
     func drop() {
         dragging = false
-        let l = wanted                              // dropped on its window → just scoot over
-        if let l, abs(pos.y - l.y) < petH, lane(l).contains(pos.x) {
-            seatWish = pos.x
+        savedHome = pos
+        if Config.sitOnWindows, let l = wanted ?? ledge {
+            jumpTo(l, now)                          // hops onto the edge right below/above
         } else {
-            seatWish = nil
-            savedHome = pos
             pos = home                              // (clamped to screen)
         }
-        ledge = nil
-        stand = .floor                              // hops back onto the window by itself
         setMood(onBreak ? .roaming : .working, now)  // on break → keep playing
     }
 
@@ -265,7 +268,7 @@ final class PetBrain: ObservableObject {
         trick = .social
         trickStart = now
         var p = p
-        if onTop, let l = ledge { p = CGPoint(x: min(max(p.x, lane(l).lowerBound), lane(l).upperBound), y: l.y - 1) }
+        if onTop, let l = ledge { p = CGPoint(x: min(max(p.x, lane(l).lowerBound), lane(l).upperBound), y: standY(l)) }
         target = p
         meetSpeed = max(hypot(p.x - pos.x, p.y - pos.y) / CGFloat(max(travel, 0.5)), 15)
         meetSteps = steps.map { (anim: $0.0, secs: $0.1) }
@@ -333,7 +336,7 @@ final class PetBrain: ObservableObject {
     }
 
     private func randomSpot() -> CGPoint {
-        if onTop, let l = ledge { return CGPoint(x: .random(in: lane(l)), y: l.y - 1) }
+        if onTop, let l = ledge { return CGPoint(x: .random(in: lane(l)), y: standY(l)) }
         let s = screen
         return CGPoint(x: .random(in: minX...maxX), y: .random(in: s.minY...(s.maxY - Config.windowH)))
     }
@@ -344,7 +347,7 @@ final class PetBrain: ObservableObject {
         if onTop, let l = ledge {                   // on a window → stay on its edge
             let r = lane(l)
             let cx = min(max(pos.x, r.lowerBound), r.upperBound)
-            defer { pos = CGPoint(x: cx, y: l.y - 1) }
+            defer { pos = CGPoint(x: cx, y: standY(l)) }
             return (cx != pos.x, false)
         }
         let s = screen
@@ -412,7 +415,8 @@ final class PetBrain: ObservableObject {
         chore = .work
         bubble = m == .greeting ? Lines.back.randomElement() : nil
         if m == .roaming { typing = false }
-        if m == .working {                          // 🏠 get home in homeTime, from anywhere
+        if m == .working {                          // 🏠 back to work (on an edge: right where it is)
+            if onTop, let l = ledge { seat = freeSeat(l) - l.minX }
             planTripHome()
         }
     }
@@ -455,9 +459,7 @@ final class PetBrain: ObservableObject {
         switch stand {
         case .crouch: setAnim("hop", t, pick: 1); return
         case .leap:   setAnim("hop", t, pick: 3); return
-        case .fall:   setAnim("jump", t, pick: 4); return
-        case .landed: setAnim("jump", t, pick: sprites.count("jump") - 1); return
-        case .floor, .onTop: break
+        case .onTop:  break
         }
 
         // 😤😭 reacting to something
@@ -593,11 +595,17 @@ final class PetBrain: ObservableObject {
     private func middle(_ a: String) -> ClosedRange<Int> { 1...max(1, sprites.count(a) - 2) }
 
     // MARK: - 🪟 living on top of windows
+    // It always stands on an edge: the front window's top, or the screen's bottom if no window has room.
+    // Switching tabs/windows never drops it: it waits where it is, then makes one calm jump.
 
     private var petH: CGFloat { Config.petSize * SpriteSpecs.zoom }
-    private var onTop: Bool { if case .onTop = stand { return true } else { return false } }
-    private var settled: Bool {                     // not mid-jump
-        switch stand { case .floor, .onTop: return true; default: return false }
+    private var settled: Bool { if case .onTop = stand { return true } else { return false } }  // not mid-jump
+    private var onTop: Bool { settled && ledge != nil }
+
+    // visible area of the screen an edge is on
+    private func area(_ l: Ledges.Ledge) -> CGRect {
+        let p = CGPoint(x: (l.minX + l.maxX) / 2, y: l.y)
+        return NSScreen.screens.first { NSMouseInRect(p, $0.frame, false) }?.visibleFrame ?? screen
     }
 
     // room to sit up there? (full-screen/maximized windows have none)
@@ -607,47 +615,53 @@ final class PetBrain: ObservableObject {
             min(l.maxX, s.maxX) - max(l.minX, s.minX) > petH * 2.2   // wide enough, on this screen
     }
 
-    // how far left/right it can stand on that window (as window-origin x)
+    // how far left/right it can stand on that edge (as window-origin x)
     private func lane(_ l: Ledges.Ledge) -> ClosedRange<CGFloat> {
-        let s = screen
+        let s = area(l)
         let lo = max(l.minX, s.minX) + petH / 2 - Config.windowW / 2
         let hi = min(l.maxX, s.maxX) - petH / 2 - Config.windowW / 2
         return lo...max(lo, hi)
     }
 
-    // resting place on that window
+    // feet height on that edge (never up under the menu bar)
+    private func standY(_ l: Ledges.Ledge) -> CGFloat { min(l.y - 1, area(l).maxY - petH) }
+
+    // resting place on that edge
     private func seatSpot(_ l: Ledges.Ledge) -> CGPoint {
         let r = lane(l)
-        return CGPoint(x: min(max(l.minX + seat, r.lowerBound), r.upperBound), y: l.y - 1)
+        return CGPoint(x: min(max(l.minX + seat, r.lowerBound), r.upperBound), y: standY(l))
     }
 
-    // 🏠 where it rests: on its window, or its own spot
+    // 🏠 where it rests: its seat, or where you dropped it
     private var restSpot: CGPoint {
         if onTop, let l = ledge { return seatSpot(l) }
         return home
     }
 
-    private var wishX: CGFloat { seatWish ?? home.x }
     func makeRoom() { reseat = true }               // someone joined or left → pick seats again
 
-    // 💺 closest free seat to its own spot (evenly spread out when the window is crowded)
+    // 💺 closest free seat to where it is now (evenly spaced when crowded)
     private func freeSeat(_ l: Ledges.Ledge) -> CGFloat {
-        let r = lane(l)
-        let wish = min(max(wishX, r.lowerBound), r.upperBound)
-        let all = friends(), width = r.upperBound - r.lowerBound
-        if !all.isEmpty, width < petH * 0.9 * CGFloat(all.count) * 1.5 {   // crowded → line up left to right
-            let before = all.filter { ($0.wishX, $0.slot) < (wishX, slot) }.count
-            return r.lowerBound + width * CGFloat(before) / CGFloat(all.count)
-        }
-        let taken: [CGFloat] = friends().compactMap { f in
+        let r = lane(l), width = r.upperBound - r.lowerBound
+        let wish = min(max(pos.x, r.lowerBound), r.upperBound)
+        let all = friends()
+        let taken: [CGFloat] = all.compactMap { f in
             guard let theirs = f.ledge, theirs.id == l.id else { return nil }
             return f.seatSpot(theirs).x
+        }
+        func closest(_ spots: [CGFloat], gap: CGFloat) -> CGFloat? {
+            spots.filter { x in r.contains(x) && taken.allSatisfy { abs($0 - x) > gap } }
+                .min { abs($0 - wish) < abs($1 - wish) }
+        }
+        if !all.isEmpty, width < petH * 1.35 * CGFloat(all.count) {      // crowded → fixed, even spots
+            let step = width / CGFloat(all.count)
+            let spots = (0...all.count).map { r.lowerBound + step * CGFloat($0) }
+            if let x = closest(spots, gap: step * 0.5) { return x }
         }
         for squeeze: CGFloat in [0.9, 0.7, 0.5, 0.35, 0.2] {
             let gap = petH * squeeze
             let spots: [CGFloat] = [wish, r.lowerBound, r.upperBound] + taken.map { $0 - gap } + taken.map { $0 + gap }
-            let free = spots.filter { x in r.contains(x) && taken.allSatisfy { abs($0 - x) > gap - 0.5 } }
-            if let best = free.min(by: { abs($0 - wish) < abs($1 - wish) }) { return best }
+            if let x = closest(spots, gap: gap - 0.5) { return x }
         }
         return wish
     }
@@ -656,98 +670,81 @@ final class PetBrain: ObservableObject {
         ledge = l
         seat = freeSeat(l) - l.minX
         let to = seatSpot(l), d = hypot(to.x - pos.x, to.y - pos.y)
-        leapTime = min(max(Double(d) / 500, 0.7), 1.5)               // farther = longer flight
-        leapHeight = 60 + d * 0.12
-        facingLeft = to.x < pos.x
+        leapTime = min(max(Double(d) / Config.jumpSpeed, 0.45), 2.2)  // farther = longer flight
+        leapHeight = 20 + min(d, 500) * 0.1
+        if abs(to.x - pos.x) > 1 { facingLeft = to.x < pos.x }
         moving = false
+        strolling = false
         stand = .crouch(until: t + 0.35)
     }
 
-    private func fallOff() {
-        ledge = nil
-        moving = false
-        stand = .fall(vy: 0)
+    // 🔁 a new window took over at the same height (another tab) → keep standing, no jump
+    private func sameEdge(_ new: Ledges.Ledge) -> Bool {
+        guard let old = ledge, !new.isFloor, !old.isFloor, onTop else { return false }
+        return abs(new.y - old.y) <= 3 && lane(new).contains(pos.x)
     }
 
-    // keep up with its window; true while jumping/falling (everything else waits)
+    // keep up with its edge; true while jumping (everything else waits)
     private func updateStand(_ t: Double, _ dt: Double) -> Bool {
-        guard Config.sitOnWindows else { return false }
+        guard Config.sitOnWindows, let main = NSScreen.main else { return false }
+        let holding = NSEvent.pressedMouseButtons != 0              // you may be dragging a window
 
-        // 👀 look for the best window (front-most with room)
+        // 👀 best place right now: front-most window with room, else the bottom of the screen
         if t - lastScan > 0.25 {
             lastScan = t
-            let best = Ledges.all().first(where: fits)
-            if best?.id != wanted?.id { wantedSince = t }
+            let best = Ledges.all().first(where: fits) ?? Ledges.floor(main)
+            if best.id != wanted?.id { wantedSince = t }
             wanted = best
-        }
-        let sure = t - wantedSince > Config.windowSettle
-
-        // 🏄 ride along when its window moves
-        if let old = ledge, t < followUntil || NSEvent.pressedMouseButtons != 0 || lastScan == t {
-            guard let new = Ledges.find(old.id) else {               // closed / minimized
-                if case .crouch = stand { ledge = nil; stand = .floor } else { fallOff() }
-                return true
+            if best.id != ledge?.id, sameEdge(best), let old = ledge {
+                seat += old.minX - best.minX                         // same place, new window
+                ledge = best
+                clampToScreen()
             }
-            if new.minX != old.minX || new.maxX != old.maxX || new.y != old.y {
-                followUntil = t + 1
-                ledge = new
-                if onTop {
-                    let moved = abs((new.maxX - new.minX) - (old.maxX - old.minX)) < 1  // moved, not resized
-                    let dx = moved ? new.minX - old.minX : 0
-                    if !moved { reseat = true }
-                    pos.x += dx; target.x += dx; pathStart.x += dx
-                    target.y = new.y - 1; pathStart.y = new.y - 1
-                    clampToScreen()                                  // stay on its edge
-                }
+        }
+
+        // 🏄 ride along when its window moves (window gone → just wait here, it'll jump in a moment)
+        if let old = ledge, t < followUntil || holding || lastScan == t,
+           let new = Ledges.find(old.id), new.maxX - new.minX > petH * 1.2,
+           new.minX != old.minX || new.maxX != old.maxX || new.y != old.y {
+            followUntil = t + 1
+            ledge = new
+            let moved = abs((new.maxX - new.minX) - (old.maxX - old.minX)) < 1  // moved, not resized
+            if !moved { reseat = true }
+            if onTop {
+                let dx = moved ? new.minX - old.minX : 0
+                pos.x += dx; target.x += dx; pathStart.x += dx
+                target.y = standY(new); pathStart.y = standY(new)
+                clampToScreen()                                      // stay on its edge
             }
         }
 
         switch stand {
-        case .floor:
-            guard sure, let w = wanted, t >= reactUntil else { return false }
-            jumpTo(w, t)
-
         case .onTop:
             if reseat, t > followUntil, let l = ledge {              // done resizing → spread out again
                 reseat = false
                 seat = freeSeat(l) - l.minX
                 planTripHome()
             }
-            guard sure, wanted?.id != ledge?.id, t >= reactUntil else { return false }
-            if let w = wanted { jumpTo(w, t) } else { fallOff() }    // another window in front / no room left
+            let wait = Config.windowSettle + Double(slot) * 0.15     // ⏳ let you settle; they go one by one
+            guard let w = wanted, w.id != ledge?.id, t - wantedSince > wait,
+                  !holding, t > followUntil, t >= reactUntil else { return false }
+            jumpTo(w, t)
 
         case .crouch(let until):
             if t > until { stand = .leap(from: pos, start: t) }
 
         case .leap(let from, let start):
-            guard let l = ledge else { fallOff(); break }
+            guard let l = ledge else { stand = .onTop; break }
             let to = seatSpot(l)                                     // (window may be moving)
-            let k = min((t - start) / leapTime, 1)                   // 0 → 1 through the jump
-            pos.x = from.x + (to.x - from.x) * CGFloat(k)
-            pos.y = from.y + (to.y - from.y) * CGFloat(k) + CGFloat(sin(k * .pi)) * leapHeight  // arc
+            let k = min((t - start) / leapTime, 1)
+            let e = CGFloat(k * k * (3 - 2 * k))                     // slow start, soft landing
+            pos.x = from.x + (to.x - from.x) * e
+            pos.y = from.y + (to.y - from.y) * e + CGFloat(sin(k * .pi)) * leapHeight  // arc
             if k >= 1 {
                 stand = .onTop
-                strolling = false
                 nextStroll = t + .random(in: 3...8)                  // settle first, then walk around
-                trick = .none                                        // old plans were for the floor
-                facingLeft = pos.x > screen.midX                     // look toward the middle
-            }
-
-        case .fall(var vy):
-            vy -= Config.gravity * CGFloat(dt)
-            pos.y += vy * CGFloat(dt)
-            if pos.y <= screen.minY {                                // hit the floor
-                pos.y = screen.minY
-                stand = .landed(until: t + 1.5)
-            } else {
-                stand = .fall(vy: vy)
-            }
-
-        case .landed(let until):
-            if t > until {
-                stand = .floor
-                trick = .none
-                planTripHome()
+                trick = .none                                        // old plans were for the last place
+                facingLeft = pos.x > area(l).midX                    // look toward the middle
             }
         }
         return !settled
@@ -780,7 +777,7 @@ final class PetBrain: ObservableObject {
 
     // free for a walk? (not eating, being petted, or calling you)
     private var canStroll: Bool {
-        mood == .working && onTop && !strolling && !moving && !dragging && !petted && !menuOpen
+        mood == .working && onTop && wanted?.id == ledge?.id && !strolling && !moving && !dragging && !petted && !menuOpen
             && reaction == nil && chore == .work && claude != .needsYou
     }
 
@@ -849,7 +846,7 @@ final class PetBrain: ObservableObject {
             (.walk, 28), (.loop, 8), (.hop, 14), (.flip, 10), (.jump, 10),
             (.nap, 10), (.special, 10), (.peek, 8), (.mug, 10),
         ]
-        if onTop { bag.removeAll { $0.0 == .loop || $0.0 == .peek } }  // no room for these on a window edge
+        if onTop { bag.removeAll { $0.0 == .loop || ($0.0 == .peek && ledge?.isFloor != true) } }  // no room on an edge
         var roll = Int.random(in: 0..<bag.reduce(0) { $0 + $1.1 })
         var next = Trick.walk
         for (option, weight) in bag {
@@ -900,7 +897,7 @@ final class PetBrain: ObservableObject {
             peekSide = Bool.random() ? 1 : -1
             let w = Config.windowW
             let x = peekSide > 0 ? s.maxX - w / 2 : s.minX - w / 2      // half off-screen
-            target = CGPoint(x: x, y: .random(in: s.minY...(s.maxY - Config.windowH)))
+            target = CGPoint(x: x, y: onTop ? s.minY : .random(in: s.minY...(s.maxY - Config.windowH)))
         case .none, .social:
             break
         }
