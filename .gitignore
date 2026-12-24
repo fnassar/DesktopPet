@@ -1,0 +1,8 @@
+.DS_Store
+.build/
+.swiftpm/
+DesktopPet.app/
+*.vsix
+sprites/*.zip
+sprites/*.jpeg
+sprites/*.jpg
